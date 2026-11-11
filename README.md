@@ -79,9 +79,9 @@ Power BI Dashboard
 ✅ Data ingestion pipeline
 ✅ Data cleaning and transformation
 ✅ Feature engineering
-🔄 MySQL integration
-🔄 SQL analytics
-🔄 Customer segmentation
+✅ MySQL integration
+✅ SQL analytics
+✅ rfm analysis
 🔄 Sales forecasting
 🔄 Power BI dashboard 
 
@@ -116,12 +116,11 @@ Sales-Intelligence-Forecasting-Platform/
 │   ├── clean_transform.py
 │   └── load_to_mysql.py
 │
-├── analytics/
-│   ├── trend_analysis.py
-│   ├── customer_segmentation.py
+├── analysis/
+│   ├── rmf_analysis.py
 │   └── sales_forecasting.py
 │
-├── database/
+├── sql/
 │   └── queries.sql
 │
 ├── powerbi/
