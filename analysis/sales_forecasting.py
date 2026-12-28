@@ -1663,3 +1663,248 @@ print(
         diagnostic_df["Weekday"] == "Saturday"
     ].round(2).to_string(index=False)
 )
+
+
+# ==========================================
+# 48. BUSINESS CALENDAR AND REVENUE AUDIT
+# ==========================================
+
+print("\nBUSINESS CALENDAR AUDIT")
+
+# Count zero-revenue days by weekday
+calendar_audit = (
+    daily_calendar_df.groupby("Day_of_Week")
+    .agg(
+        Total_Days=("Sales_Date", "count"),
+        Zero_Revenue_Days=(
+            "Daily_Revenue",
+            lambda x: (x == 0).sum()
+        ),
+        Average_Revenue=("Daily_Revenue", "mean"),
+        Total_Revenue=("Daily_Revenue", "sum")
+    )
+)
+
+print("\nWeekday Summary:")
+print(calendar_audit.to_string())
+
+# Check actual transaction dates by weekday
+print("\nRecorded Transaction Days:")
+print(
+    calendar_df.groupby("Weekday", observed=False)
+    ["Has_Transactions"]
+    .sum()
+)
+
+# Check unusually high revenue days
+print("\nTop 15 Revenue Days:")
+
+print(
+    daily_calendar_df.nlargest(
+        15, "Daily_Revenue"
+    )[["Sales_Date", "Day_of_Week", "Daily_Revenue"]]
+    .to_string(index=False)
+)
+
+
+# ==========================================
+# 49. 30-DAY ROLLING-ORIGIN BACKTEST
+# ==========================================
+
+
+print("\n30-DAY ROLLING-ORIGIN BACKTEST")
+
+# Use the complete historical daily calendar
+backtest_data = daily_calendar_df[
+    ["Sales_Date", "Daily_Revenue"]
+].copy()
+
+backtest_data = backtest_data.sort_values(
+    "Sales_Date"
+).reset_index(drop=True)
+
+# Backtest configuration
+FORECAST_HORIZON = 30
+MIN_TRAIN_DAYS = 180
+STEP_SIZE = 30
+
+backtest_results = []
+
+# Each origin predicts the next 30 days
+for train_end in range(
+    MIN_TRAIN_DAYS,
+    len(backtest_data) - FORECAST_HORIZON + 1,
+    STEP_SIZE
+):
+
+    train_data = backtest_data.iloc[:train_end].copy()
+
+    actual_future = backtest_data.iloc[
+        train_end:train_end + FORECAST_HORIZON
+    ].copy()
+
+    # Build training features using historical data only
+    history = train_data["Daily_Revenue"].tolist()
+
+    X_train = []
+    y_train = []
+
+    for i in range(7, len(train_data)):
+
+        date = train_data.iloc[i]["Sales_Date"]
+
+        X_train.append([
+            i,
+            np.sin(2 * np.pi * date.weekday() / 7),
+            np.cos(2 * np.pi * date.weekday() / 7),
+            np.sin(2 * np.pi * date.month / 12),
+            np.cos(2 * np.pi * date.month / 12),
+            int(date.weekday() == 5),
+            history[i - 1],
+            history[i - 7],
+            np.mean(history[i - 7:i])
+        ])
+
+        y_train.append(history[i])
+
+    # Train model
+    model = RandomForestRegressor(
+        n_estimators=300,
+        max_depth=6,
+        min_samples_split=5,
+        min_samples_leaf=3,
+        random_state=42,
+        n_jobs=-1
+    )
+
+    model.fit(X_train, y_train)
+
+    # Recursive 30-day prediction
+    recursive_history = history.copy()
+    predictions = []
+
+    for j in range(FORECAST_HORIZON):
+
+        date = actual_future.iloc[j]["Sales_Date"]
+        i = len(recursive_history)
+
+        features = [[
+            i,
+            np.sin(2 * np.pi * date.weekday() / 7),
+            np.cos(2 * np.pi * date.weekday() / 7),
+            np.sin(2 * np.pi * date.month / 12),
+            np.cos(2 * np.pi * date.month / 12),
+            int(date.weekday() == 5),
+            recursive_history[-1],
+            recursive_history[-7],
+            np.mean(recursive_history[-7:])
+        ]]
+
+        prediction = max(0, float(model.predict(features)[0]))
+
+        predictions.append(prediction)
+        recursive_history.append(prediction)
+
+    actual_values = actual_future["Daily_Revenue"].values
+
+    backtest_results.append({
+        "Train_End_Date": train_data.iloc[-1]["Sales_Date"],
+        "Forecast_Start_Date": actual_future.iloc[0]["Sales_Date"],
+        "Forecast_End_Date": actual_future.iloc[-1]["Sales_Date"],
+        "MAE": mean_absolute_error(actual_values, predictions),
+        "RMSE": np.sqrt(mean_squared_error(actual_values, predictions)),
+        "Actual_Total": actual_values.sum(),
+        "Predicted_Total": sum(predictions)
+    })
+
+# Display results
+backtest_df = pd.DataFrame(backtest_results)
+
+print("\n30-Day Backtest Results:")
+print(backtest_df.round(2).to_string(index=False))
+
+print("\nOverall Backtest Summary:")
+print(
+    backtest_df[["MAE", "RMSE"]]
+    .mean()
+    .round(2)
+)
+
+print("\nNumber of Backtest Windows:", len(backtest_df))
+
+
+# ==========================================
+# 50. SEASONAL NAIVE BACKTEST COMPARISON
+# ==========================================
+
+print("\nSEASONAL NAIVE VS RANDOM FOREST")
+
+baseline_results = []
+
+for _, row in backtest_df.iterrows():
+
+    start_idx = backtest_data.index[
+        backtest_data["Sales_Date"] == row["Forecast_Start_Date"]
+    ][0]
+
+    # Historical data available at forecast origin
+    history = backtest_data.iloc[
+        :start_idx
+    ]["Daily_Revenue"].tolist()
+
+    actual_values = backtest_data.iloc[
+        start_idx:start_idx + FORECAST_HORIZON
+    ]["Daily_Revenue"].values
+
+    # Recursive seasonal naive predictions
+    predictions = []
+
+    recursive_history = history.copy()
+
+    for day in range(FORECAST_HORIZON):
+
+        prediction = recursive_history[-7]
+
+        predictions.append(prediction)
+        recursive_history.append(prediction)
+
+    baseline_results.append({
+        "Forecast_Start_Date": row["Forecast_Start_Date"],
+        "MAE": mean_absolute_error(
+            actual_values, predictions
+        ),
+        "RMSE": np.sqrt(
+            mean_squared_error(actual_values, predictions)
+        ),
+        "Actual_Total": actual_values.sum(),
+        "Predicted_Total": sum(predictions)
+    })
+
+seasonal_naive_df = pd.DataFrame(baseline_results)
+
+print("\nSeasonal Naive Results:")
+print(seasonal_naive_df.round(2).to_string(index=False))
+
+# Overall comparison
+model_comparison_30d = pd.DataFrame({
+    "Model": [
+        "Random Forest",
+        "Seasonal Naive"
+    ],
+    "Mean_MAE": [
+        backtest_df["MAE"].mean(),
+        seasonal_naive_df["MAE"].mean()
+    ],
+    "Mean_RMSE": [
+        backtest_df["RMSE"].mean(),
+        seasonal_naive_df["RMSE"].mean()
+    ]
+})
+
+print("\nFINAL 30-DAY MODEL COMPARISON:")
+print(
+    model_comparison_30d
+    .sort_values("Mean_MAE")
+    .round(2)
+    .to_string(index=False)
+)
