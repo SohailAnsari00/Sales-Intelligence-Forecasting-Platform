@@ -26,11 +26,17 @@ The project is built incrementally, following **industry best practices** used i
 ---
 
 ## 🧰 Tech Stack
-- **Python:** Pandas , NumPy , Scikit-learn  
+
+- **Programming:** Python
+- **Data Analysis:** Pandas, NumPy
+- **Data Visualization:** Matplotlib, Seaborn, Power BI
 - **Database:** MySQL
-- **Data Processing:** SQLAlchemy 
-- **Visualization:** PowerBI
-- **Machine Learning:** RFM Analysis , KMeans Clustering , Sales Forecasting
+- **Database Connectivity:** SQLAlchemy, PyMySQL
+- **Machine Learning:** Scikit-learn, XGBoost
+- **Customer Analytics:** RFM Analysis, KMeans Clustering
+- **Forecasting Models:** Linear Regression, Random Forest, XGBoost, Seasonal Naive
+- **Model Evaluation:** MAE, RMSE, Time-Series Cross-Validation, Rolling-Origin Backtesting
+- **ETL:** Data Ingestion, Data Cleaning, Feature Engineering, Data Transformation
 
 ---
 
@@ -47,7 +53,7 @@ The dataset contains transactional records from an online retail business, inclu
 - Customer ID
 - Country
 
-It consists of **~542,000 records** and includes real-world challenges such as missing values and returns, making it suitable for realistic data engineering and analytics workflows.
+The original Kaggle dataset contains approximately **542,000 transaction records**. The data undergoes cleaning, validation, transformation, and feature engineering before being loaded into MySQL for analysis and forecasting.
 
 ---
 
@@ -81,9 +87,10 @@ Power BI Dashboard
 - ✅ Feature engineering
 - ✅ MySQL integration
 - ✅ SQL analytics
-- ✅ rfm analysis
-- ✅ Sales forecasting
-- 🔄 Power BI dashboard 
+- ✅ RFM analysis and KMeans clustering
+- ✅ Machine learning-based sales forecasting
+- ✅ Model comparison and backtesting
+- 🔄 Power BI dashboard (In Progress)
 
 This README will be updated as the project progresses.
 
@@ -110,6 +117,7 @@ Sales-Intelligence-Forecasting-Platform/
 ├── data/
 │   ├── raw/
 │   └── processed/
+│       └── (20 generated CSV files)
 │
 ├── etl/
 │   ├── ingest_data.py
@@ -117,13 +125,14 @@ Sales-Intelligence-Forecasting-Platform/
 │   └── load_to_mysql.py
 │
 ├── analysis/
-│   ├── rmf_analysis.py
-│   └── sales_forecasting.py
+│   ├── rfm_analysis.py
+│   └── sales_forecasting_renew.py
 │
 ├── sql/
 │   └── queries.sql
 │
 ├── powerbi/
+│   ├── powerbi_export.py
 │   └── screenshots/
 │
 ├── requirements.txt
