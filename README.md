@@ -75,14 +75,14 @@ Power BI Dashboard
 
 ## 🚧 Project Status
 
-✅ Kaggle dataset integrated
-✅ Data ingestion pipeline
-✅ Data cleaning and transformation
-✅ Feature engineering
-✅ MySQL integration
-✅ SQL analytics
-✅ rfm analysis
-🔄 Sales forecasting
+-✅ Kaggle dataset integrated
+-✅ Data ingestion pipeline
+-✅ Data cleaning and transformation
+-✅ Feature engineering
+-✅ MySQL integration
+-✅ SQL analytics
+-✅ rfm analysis
+-✅ Sales forecasting
 🔄 Power BI dashboard 
 
 This README will be updated as the project progresses.
