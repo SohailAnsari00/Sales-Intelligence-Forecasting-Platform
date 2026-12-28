@@ -98,6 +98,7 @@ else:
     print(missing_dates)
 
 
+
 # ==========================================
 # 5. MONTHLY REVENUE TREND
 # ==========================================
@@ -108,22 +109,40 @@ print(
     df[["Date", "Monthly_Revenue"]].to_string(index=False)
 )
 
-
 # Calculate month-to-month revenue change
-
 df["Revenue_Change"] = df["Monthly_Revenue"].diff()
 
 df["Revenue_Growth_Pct"] = (
     df["Monthly_Revenue"].pct_change() * 100
 )
 
+# Identify incomplete months
+df["Is_Partial_Month"] = False
+
+# December 2011 contains data only up to December 9
+partial_month = (
+    (df["Date"].dt.year == 2011) &
+    (df["Date"].dt.month == 12)
+)
+
+df.loc[partial_month, "Is_Partial_Month"] = True
+
+# Exclude incomplete month from growth comparison
+df.loc[partial_month, "Revenue_Change"] = np.nan
+df.loc[partial_month, "Revenue_Growth_Pct"] = np.nan
+
 print("\nRevenue Growth Analysis:")
 
 print(
-    df[["Date", "Monthly_Revenue",
-        "Revenue_Change", "Revenue_Growth_Pct"]]
-    .to_string(index=False)
+    df[[
+        "Date",
+        "Monthly_Revenue",
+        "Revenue_Change",
+        "Revenue_Growth_Pct",
+        "Is_Partial_Month"
+    ]].to_string(index=False)
 )
+
 
 
 # ==========================================
@@ -522,38 +541,45 @@ print("\nMissing Dates Other Than Saturday:")
 print(other_missing_dates["Sales_Date"].to_string(index=False))
 
 # ==========================================
-# 18. CREATE COMPLETE DAILY DATASET
+# 18. CREATE DAILY CALENDAR
 # ==========================================
 
-# Keep date and revenue columns
 daily_calendar_df = calendar_df[
     ["Sales_Date", "Daily_Revenue"]
 ].copy()
 
-# Count missing revenue values before filling
-missing_before = daily_calendar_df["Daily_Revenue"].isna().sum()
-
-# Fill dates without transactions with zero revenue
-daily_calendar_df["Daily_Revenue"] = (
-    daily_calendar_df["Daily_Revenue"].fillna(0)
-)
-
-# Create calendar features
-daily_calendar_df["Day_of_Week"] = (
-    daily_calendar_df["Sales_Date"].dt.day_name()
-)
-
 daily_calendar_df["Day_Number"] = (
     daily_calendar_df["Sales_Date"].dt.dayofweek
+)
+
+daily_calendar_df["Day_of_Week"] = (
+    daily_calendar_df["Sales_Date"].dt.day_name()
 )
 
 daily_calendar_df["Month_Number"] = (
     daily_calendar_df["Sales_Date"].dt.month
 )
 
-daily_calendar_df["Is_Saturday"] = (
+# Saturday is a confirmed weekly closure
+daily_calendar_df["Is_Closed"] = (
     daily_calendar_df["Day_Number"] == 5
-).astype(int)
+)
+
+daily_calendar_df["Is_Saturday"] = (
+    daily_calendar_df["Is_Closed"].astype(int)
+)
+
+# Assign zero revenue only to confirmed closed days
+daily_calendar_df.loc[
+    daily_calendar_df["Is_Closed"],
+    "Daily_Revenue"
+] = 0
+
+print("\nDaily Calendar Prepared")
+print("Total Days:", len(daily_calendar_df))
+print("Closed Saturdays:", daily_calendar_df["Is_Closed"].sum())
+print("Unknown Weekdays:",
+      daily_calendar_df["Daily_Revenue"].isna().sum())
 
 
 # ==========================================
@@ -626,7 +652,7 @@ daily_calendar_df["Lag_7"] = (
 daily_calendar_df["Rolling_Mean_7"] = (
     daily_calendar_df["Daily_Revenue"]
     .shift(1)
-    .rolling(window=7)
+    .rolling(window=7, min_periods=7)
     .mean()
 )
 
@@ -678,14 +704,16 @@ daily_features = [
 
 # Remove rows containing missing feature values
 daily_model_df = daily_calendar_df.dropna(
-    subset=daily_features
+    subset=daily_features + ["Daily_Revenue"]
 ).copy()
 
-# Input variables
 daily_X = daily_model_df[daily_features]
-
-# Target variable
 daily_y = daily_model_df["Daily_Revenue"]
+
+print("\nDaily Modeling Dataset Created")
+print("Usable Records:", len(daily_model_df))
+print("Unknown Revenue Days Excluded:",
+      daily_calendar_df["Daily_Revenue"].isna().sum())
 
 
 # ==========================================
@@ -1210,7 +1238,7 @@ print(
 # Create time series cross-validator
 tscv = TimeSeriesSplit(
     n_splits=5,
-    test_size=50
+    test_size=30
 )
 
 cv_results = []
@@ -1352,80 +1380,76 @@ print("Last Historical Date:", daily_model_df["Sales_Date"].max())
 # 41. RECURSIVE DAILY FORECASTING
 # ==========================================
 
-# Forecast horizon
 FORECAST_DAYS = 30
 
-# Copy historical revenue into a list
 history = daily_calendar_df["Daily_Revenue"].tolist()
-
-# Last available historical date
 last_date = daily_calendar_df["Sales_Date"].max()
 
-# Store future predictions
+# Ensure the latest 7 days have known revenue
+if pd.isna(history[-7:]).any():
+    raise ValueError("Latest 7 days contain unknown revenue values.")
+
 forecast_records = []
+diagnostic_records = []
 
-
-# Generate future predictions one day at a time
 for step in range(1, FORECAST_DAYS + 1):
 
-    # Next forecast date
     future_date = last_date + pd.Timedelta(days=step)
-
-    # Extract calendar features
     weekday = future_date.dayofweek
     month_number = future_date.month
 
-    # Prepare input features
-    future_features = pd.DataFrame([{
-        "Time_Index": len(history),
+    lag_1 = history[-1]
+    lag_7 = history[-7]
+    rolling_mean_7 = np.mean(history[-7:])
 
-        "Weekday_Sin": np.sin(
-            2 * np.pi * weekday / 7
-        ),
+    # Saturdays are always closed
+    if weekday == 5:
+        prediction = 0.0
 
-        "Weekday_Cos": np.cos(
-            2 * np.pi * weekday / 7
-        ),
+    else:
+        future_features = pd.DataFrame([{
+            "Time_Index": len(history),
+            "Weekday_Sin": np.sin(2 * np.pi * weekday / 7),
+            "Weekday_Cos": np.cos(2 * np.pi * weekday / 7),
+            "Month_Sin": np.sin(2 * np.pi * (month_number - 1) / 12),
+            "Month_Cos": np.cos(2 * np.pi * (month_number - 1) / 12),
+            "Is_Saturday": 0,
+            "Lag_1": lag_1,
+            "Lag_7": lag_7,
+            "Rolling_Mean_7": rolling_mean_7
+        }])[daily_features]
 
-        "Month_Sin": np.sin(
-            2 * np.pi * (month_number - 1) / 12
-        ),
+        prediction = max(
+            0.0,
+            float(final_rf_model.predict(future_features)[0])
+        )
 
-        "Month_Cos": np.cos(
-            2 * np.pi * (month_number - 1) / 12
-        ),
-
-        "Is_Saturday": int(weekday == 5),
-
-        "Lag_1": history[-1],
-
-        "Lag_7": history[-7],
-
-        "Rolling_Mean_7": np.mean(history[-7:])
-    }])[daily_features]
-
-    # Predict next day's revenue
-    prediction = float(
-        final_rf_model.predict(future_features)[0]
-    )
-
-    # Revenue cannot be negative
-    prediction = max(0.0, prediction)
-
-    # Store prediction
     forecast_records.append({
         "Sales_Date": future_date,
         "Forecasted_Revenue": prediction,
         "Day_of_Week": future_date.day_name(),
-        "Month_Number": month_number
+        "Month_Number": month_number,
+        "Is_Closed": weekday == 5
     })
 
-    # Add predicted revenue to history
+    diagnostic_records.append({
+        "Date": future_date,
+        "Weekday": future_date.day_name(),
+        "Lag_1": lag_1,
+        "Lag_7": lag_7,
+        "Rolling_Mean_7": rolling_mean_7,
+        "Predicted_Revenue": prediction
+    })
+
+    # Feed prediction into the next forecast
     history.append(prediction)
 
 
-# Create forecast dataframe
 forecast_df = pd.DataFrame(forecast_records)
+diagnostic_df = pd.DataFrame(diagnostic_records)
+
+print("\n30-Day Forecast Generated Successfully")
+print(forecast_df.head(10).to_string(index=False))
 
 
 # ==========================================
@@ -1582,91 +1606,7 @@ print(
 
 
 # ==========================================
-# 47. RECURSIVE FORECAST DIAGNOSTICS
-# ==========================================
-
-history = daily_calendar_df["Daily_Revenue"].tolist()
-
-last_date = daily_calendar_df["Sales_Date"].max()
-
-diagnostic_records = []
-
-for step in range(1, 31):
-
-    future_date = last_date + pd.Timedelta(days=step)
-
-    weekday = future_date.dayofweek
-    month_number = future_date.month
-
-    # Capture lag and rolling features
-    lag_1 = history[-1]
-    lag_7 = history[-7]
-    rolling_mean_7 = np.mean(history[-7:])
-
-    future_features = pd.DataFrame([{
-        "Time_Index": len(history),
-
-        "Weekday_Sin": np.sin(
-            2 * np.pi * weekday / 7
-        ),
-
-        "Weekday_Cos": np.cos(
-            2 * np.pi * weekday / 7
-        ),
-
-        "Month_Sin": np.sin(
-            2 * np.pi * (month_number - 1) / 12
-        ),
-
-        "Month_Cos": np.cos(
-            2 * np.pi * (month_number - 1) / 12
-        ),
-
-        "Is_Saturday": int(weekday == 5),
-
-        "Lag_1": lag_1,
-        "Lag_7": lag_7,
-        "Rolling_Mean_7": rolling_mean_7
-
-    }])[daily_features]
-
-    prediction = float(
-        final_rf_model.predict(future_features)[0]
-    )
-
-    prediction = max(0.0, prediction)
-
-    diagnostic_records.append({
-        "Date": future_date,
-        "Weekday": future_date.day_name(),
-        "Lag_1": lag_1,
-        "Lag_7": lag_7,
-        "Rolling_Mean_7": rolling_mean_7,
-        "Predicted_Revenue": prediction
-    })
-
-    history.append(prediction)
-
-
-diagnostic_df = pd.DataFrame(diagnostic_records)
-
-print("\nRECURSIVE FORECAST INPUT DIAGNOSTICS")
-
-print(diagnostic_df.round(2).to_string(index=False))
-
-
-# Check Saturdays separately
-print("\nSATURDAY FORECAST DIAGNOSTICS")
-
-print(
-    diagnostic_df[
-        diagnostic_df["Weekday"] == "Saturday"
-    ].round(2).to_string(index=False)
-)
-
-
-# ==========================================
-# 48. BUSINESS CALENDAR AND REVENUE AUDIT
+# 47. BUSINESS CALENDAR AND REVENUE AUDIT
 # ==========================================
 
 print("\nBUSINESS CALENDAR AUDIT")
@@ -1679,6 +1619,10 @@ calendar_audit = (
         Zero_Revenue_Days=(
             "Daily_Revenue",
             lambda x: (x == 0).sum()
+        ),
+        Unknown_Revenue_Days=(
+            "Daily_Revenue",
+            lambda x: x.isna().sum()
         ),
         Average_Revenue=("Daily_Revenue", "mean"),
         Total_Revenue=("Daily_Revenue", "sum")
@@ -1706,68 +1650,40 @@ print(
     .to_string(index=False)
 )
 
-
 # ==========================================
-# 49. 30-DAY ROLLING-ORIGIN BACKTEST
+# 48. 30-DAY ROLLING-ORIGIN BACKTEST
 # ==========================================
-
 
 print("\n30-DAY ROLLING-ORIGIN BACKTEST")
 
-# Use the complete historical daily calendar
-backtest_data = daily_calendar_df[
-    ["Sales_Date", "Daily_Revenue"]
-].copy()
-
-backtest_data = backtest_data.sort_values(
-    "Sales_Date"
-).reset_index(drop=True)
-
-# Backtest configuration
 FORECAST_HORIZON = 30
 MIN_TRAIN_DAYS = 180
 STEP_SIZE = 30
 
 backtest_results = []
 
-# Each origin predicts the next 30 days
 for train_end in range(
     MIN_TRAIN_DAYS,
-    len(backtest_data) - FORECAST_HORIZON + 1,
+    len(daily_calendar_df) - FORECAST_HORIZON + 1,
     STEP_SIZE
 ):
 
-    train_data = backtest_data.iloc[:train_end].copy()
+    train_calendar = daily_calendar_df.iloc[:train_end].copy()
 
-    actual_future = backtest_data.iloc[
+    actual_future = daily_calendar_df.iloc[
         train_end:train_end + FORECAST_HORIZON
     ].copy()
 
-    # Build training features using historical data only
-    history = train_data["Daily_Revenue"].tolist()
+    # Use only rows with known targets and features
+    train_model = train_calendar.dropna(
+        subset=daily_features + ["Daily_Revenue"]
+    )
 
-    X_train = []
-    y_train = []
+    history = train_calendar["Daily_Revenue"].tolist()
 
-    for i in range(7, len(train_data)):
+    if pd.isna(history[-7:]).any():
+        continue
 
-        date = train_data.iloc[i]["Sales_Date"]
-
-        X_train.append([
-            i,
-            np.sin(2 * np.pi * date.weekday() / 7),
-            np.cos(2 * np.pi * date.weekday() / 7),
-            np.sin(2 * np.pi * date.month / 12),
-            np.cos(2 * np.pi * date.month / 12),
-            int(date.weekday() == 5),
-            history[i - 1],
-            history[i - 7],
-            np.mean(history[i - 7:i])
-        ])
-
-        y_train.append(history[i])
-
-    # Train model
     model = RandomForestRegressor(
         n_estimators=300,
         max_depth=6,
@@ -1777,64 +1693,79 @@ for train_end in range(
         n_jobs=-1
     )
 
-    model.fit(X_train, y_train)
+    model.fit(
+        train_model[daily_features],
+        train_model["Daily_Revenue"]
+    )
 
-    # Recursive 30-day prediction
-    recursive_history = history.copy()
     predictions = []
 
-    for j in range(FORECAST_HORIZON):
+    for _, row in actual_future.iterrows():
 
-        date = actual_future.iloc[j]["Sales_Date"]
-        i = len(recursive_history)
+        date = row["Sales_Date"]
+        weekday = date.dayofweek
 
-        features = [[
-            i,
-            np.sin(2 * np.pi * date.weekday() / 7),
-            np.cos(2 * np.pi * date.weekday() / 7),
-            np.sin(2 * np.pi * date.month / 12),
-            np.cos(2 * np.pi * date.month / 12),
-            int(date.weekday() == 5),
-            recursive_history[-1],
-            recursive_history[-7],
-            np.mean(recursive_history[-7:])
-        ]]
+        if weekday == 5:
+            prediction = 0.0
 
-        prediction = max(0, float(model.predict(features)[0]))
+        else:
+            features = pd.DataFrame([{
+                "Time_Index": len(history),
+                "Weekday_Sin": np.sin(2 * np.pi * weekday / 7),
+                "Weekday_Cos": np.cos(2 * np.pi * weekday / 7),
+                "Month_Sin": np.sin(2 * np.pi * (date.month - 1) / 12),
+                "Month_Cos": np.cos(2 * np.pi * (date.month - 1) / 12),
+                "Is_Saturday": 0,
+                "Lag_1": history[-1],
+                "Lag_7": history[-7],
+                "Rolling_Mean_7": np.mean(history[-7:])
+            }])[daily_features]
+
+            prediction = max(
+                0.0,
+                float(model.predict(features)[0])
+            )
 
         predictions.append(prediction)
-        recursive_history.append(prediction)
+        history.append(prediction)
 
-    actual_values = actual_future["Daily_Revenue"].values
+    # Evaluate only known actual revenue
+    actual = actual_future["Daily_Revenue"].to_numpy()
+    predicted = np.array(predictions)
+
+    valid = ~np.isnan(actual)
 
     backtest_results.append({
-        "Train_End_Date": train_data.iloc[-1]["Sales_Date"],
+        "Train_End_Date": train_calendar.iloc[-1]["Sales_Date"],
         "Forecast_Start_Date": actual_future.iloc[0]["Sales_Date"],
         "Forecast_End_Date": actual_future.iloc[-1]["Sales_Date"],
-        "MAE": mean_absolute_error(actual_values, predictions),
-        "RMSE": np.sqrt(mean_squared_error(actual_values, predictions)),
-        "Actual_Total": actual_values.sum(),
-        "Predicted_Total": sum(predictions)
+        "Evaluated_Days": int(valid.sum()),
+        "MAE": mean_absolute_error(actual[valid], predicted[valid]),
+        "RMSE": np.sqrt(
+            mean_squared_error(actual[valid], predicted[valid])
+        ),
+        "Actual_Total": actual[valid].sum(),
+        "Predicted_Total": predicted[valid].sum()
     })
 
-# Display results
 backtest_df = pd.DataFrame(backtest_results)
 
 print("\n30-Day Backtest Results:")
-print(backtest_df.round(2).to_string(index=False))
+print(
+    backtest_df[
+        ["Evaluated_Days", "MAE", "RMSE",
+         "Actual_Total", "Predicted_Total"]
+    ].round(2).to_string(index=False)
+)
 
 print("\nOverall Backtest Summary:")
-print(
-    backtest_df[["MAE", "RMSE"]]
-    .mean()
-    .round(2)
-)
+print(backtest_df[["MAE", "RMSE"]].mean().round(2))
 
 print("\nNumber of Backtest Windows:", len(backtest_df))
 
 
 # ==========================================
-# 50. SEASONAL NAIVE BACKTEST COMPARISON
+# 49. SEASONAL NAIVE BACKTEST COMPARISON
 # ==========================================
 
 print("\nSEASONAL NAIVE VS RANDOM FOREST")
@@ -1843,54 +1774,63 @@ baseline_results = []
 
 for _, row in backtest_df.iterrows():
 
-    start_idx = backtest_data.index[
-        backtest_data["Sales_Date"] == row["Forecast_Start_Date"]
+    start_idx = daily_calendar_df.index[
+        daily_calendar_df["Sales_Date"] == row["Forecast_Start_Date"]
     ][0]
 
-    # Historical data available at forecast origin
-    history = backtest_data.iloc[
+    history = daily_calendar_df.iloc[
         :start_idx
     ]["Daily_Revenue"].tolist()
 
-    actual_values = backtest_data.iloc[
+    actual = daily_calendar_df.iloc[
         start_idx:start_idx + FORECAST_HORIZON
-    ]["Daily_Revenue"].values
+    ]["Daily_Revenue"].to_numpy()
 
-    # Recursive seasonal naive predictions
+    if pd.isna(history[-7:]).any():
+        continue
+
     predictions = []
-
-    recursive_history = history.copy()
 
     for day in range(FORECAST_HORIZON):
 
-        prediction = recursive_history[-7]
+        date = daily_calendar_df.iloc[
+            start_idx + day
+        ]["Sales_Date"]
+
+        prediction = (
+            0.0 if date.dayofweek == 5
+            else history[-7]
+        )
 
         predictions.append(prediction)
-        recursive_history.append(prediction)
+        history.append(prediction)
+
+    predicted = np.array(predictions)
+    valid = ~np.isnan(actual)
 
     baseline_results.append({
         "Forecast_Start_Date": row["Forecast_Start_Date"],
-        "MAE": mean_absolute_error(
-            actual_values, predictions
-        ),
+        "Evaluated_Days": int(valid.sum()),
+        "MAE": mean_absolute_error(actual[valid], predicted[valid]),
         "RMSE": np.sqrt(
-            mean_squared_error(actual_values, predictions)
+            mean_squared_error(actual[valid], predicted[valid])
         ),
-        "Actual_Total": actual_values.sum(),
-        "Predicted_Total": sum(predictions)
+        "Actual_Total": actual[valid].sum(),
+        "Predicted_Total": predicted[valid].sum()
     })
 
 seasonal_naive_df = pd.DataFrame(baseline_results)
 
 print("\nSeasonal Naive Results:")
-print(seasonal_naive_df.round(2).to_string(index=False))
+print(
+    seasonal_naive_df[
+        ["Evaluated_Days", "MAE", "RMSE",
+         "Actual_Total", "Predicted_Total"]
+    ].round(2).to_string(index=False)
+)
 
-# Overall comparison
 model_comparison_30d = pd.DataFrame({
-    "Model": [
-        "Random Forest",
-        "Seasonal Naive"
-    ],
+    "Model": ["Random Forest", "Seasonal Naive"],
     "Mean_MAE": [
         backtest_df["MAE"].mean(),
         seasonal_naive_df["MAE"].mean()
@@ -1908,3 +1848,60 @@ print(
     .round(2)
     .to_string(index=False)
 )
+
+
+# ==========================================
+# 50. EXPORT PROJECT DATA FOR POWER BI
+# ==========================================
+
+output_dir = os.path.join("data", "processed")
+os.makedirs(output_dir, exist_ok=True)
+
+export_tables = {
+    # Daily Forecasting
+    "daily_forecast.csv": forecast_df,
+    "daily_model_comparison.csv": daily_comparison,
+    "daily_prediction_errors.csv": error_df,
+    "daily_lr_results.csv": daily_lr_results,
+
+    # Model Analysis
+    "feature_importance.csv": importance_df,
+    "weekday_performance.csv": weekday_error_summary.reset_index(),
+    "weekday_comparison.csv": weekday_comparison,
+    "day_type_comparison.csv": day_type_comparison,
+    "saturday_results.csv": saturday_results,
+
+    # Cross Validation
+    "cross_validation_results.csv": cv_results_df,
+    "cross_validation_summary.csv": cv_summary.reset_index(),
+
+    # Historical Data and Diagnostics
+    "historical_daily_revenue.csv": daily_calendar_df,
+    "forecast_diagnostics.csv": diagnostic_df,
+    "business_calendar_audit.csv": calendar_audit.reset_index(),
+
+    # Monthly Analysis
+    "monthly_sales_analysis.csv": df,
+    "monthly_model_comparison.csv": comparison,
+    "monthly_actual_vs_predicted.csv": results
+}
+
+# Include backtesting results if those sections exist
+for name in ["backtest_df", "seasonal_naive_df", "model_comparison_30d"]:
+    if name in globals():
+        export_tables[f"{name}.csv"] = globals()[name]
+
+# Export all CSV files
+for filename, data in export_tables.items():
+    data.to_csv(
+        os.path.join(output_dir, filename),
+        index=False
+    )
+
+print("\nCSV EXPORT COMPLETED")
+print("Export Location:", output_dir)
+
+for filename in export_tables:
+    print("Exported:", filename)
+
+print("\nTotal CSV Files Exported:", len(export_tables))
